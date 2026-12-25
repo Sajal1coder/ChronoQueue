@@ -1,0 +1,104 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: chronoqueue-postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-chronoqueue}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-chronoqueue}
+      POSTGRES_DB: ${POSTGRES_DB:-chronoqueue}
+    command:
+      - "postgres"
+      - "-c"
+      - "max_connections=250"
+      - "-c"
+      - "shared_buffers=256MB"
+      - "-c"
+      - "synchronous_commit=on"
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-chronoqueue} -d ${POSTGRES_DB:-chronoqueue}"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: chronoqueue-api
+    command: ["/app/bin/api"]
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-chronoqueue}:${POSTGRES_PASSWORD:-chronoqueue}@postgres:5432/${POSTGRES_DB:-chronoqueue}?sslmode=disable
+      API_HOST: "0.0.0.0"
+      API_PORT: "8080"
+      MIGRATIONS_DIR: /app/migrations
+      AUTO_MIGRATE: "true"
+      DB_MAX_CONNS: "24"
+      LOG_LEVEL: info
+    ports:
+      - "${API_PORT:-8080}:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://127.0.0.1:8080/readyz >/dev/null"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    command: ["/app/bin/worker"]
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-chronoqueue}:${POSTGRES_PASSWORD:-chronoqueue}@postgres:5432/${POSTGRES_DB:-chronoqueue}?sslmode=disable
+      CONCURRENCY: "16"
+      LEASE_DURATION: "3s"
+      HEARTBEAT_INTERVAL: "1s"
+      REAP_INTERVAL: "2s"
+      REAPER_BASE_BACKOFF: "200ms"
+      REAPER_MAX_JITTER: "200ms"
+      DB_MAX_CONNS: "18"
+      LOG_LEVEL: info
+    depends_on:
+      postgres:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+
+  prometheus:
+    image: prom/prometheus:v2.54.1
+    container_name: chronoqueue-prometheus
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.retention.time=24h"
+    ports:
+      - "${PROMETHEUS_PORT:-9090}:9090"
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    depends_on:
+      api:
+        condition: service_healthy
+
+  tools:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    profiles: ["tools"]
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-chronoqueue}:${POSTGRES_PASSWORD:-chronoqueue}@postgres:5432/${POSTGRES_DB:-chronoqueue}?sslmode=disable
+      API_URL: http://api:8080
+      WORKER_BIN: /app/bin/worker
+    depends_on:
+      postgres:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+
+volumes:
+  pgdata:
