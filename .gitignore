@@ -1,0 +1,9 @@
+build/
+build-tsan/
+bin/
+.env
+*.log
+*.out
+coverage.txt
+.DS_Store
+Thumbs.db
